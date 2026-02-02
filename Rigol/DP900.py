@@ -1,5 +1,6 @@
 import logging
 import pyvisa as visa
+from pyvisa import errors as visa_errors
 
 
 def _get_logger(name, level):
@@ -18,12 +19,25 @@ def _get_logger(name, level):
 
 class _RigolDP900:
 
-    def __init__(self, resource, loglevel=logging.INFO):
+    def __init__(self, resource, loglevel=logging.INFO, timeout_ms=5000, serial_settings=None):
         self.logger = _get_logger(self.__class__.__name__, loglevel)
 
         try:
             resources = visa.ResourceManager('@py')
             self.device = resources.open_resource(resource)
+            self.device.timeout = timeout_ms
+            if resource.upper().startswith("ASRL"):
+                settings = serial_settings or {}
+                self.device.baud_rate = settings.get("baud_rate", 115200)
+                self.device.data_bits = settings.get("data_bits", 8)
+                self.device.stop_bits = settings.get("stop_bits", visa.constants.StopBits.one)
+                self.device.parity = settings.get("parity", visa.constants.Parity.none)
+                read_term = settings.get("read_termination", "\n")
+                write_term = settings.get("write_termination", "\n")
+                if read_term is not None:
+                    self.device.read_termination = read_term
+                if write_term is not None:
+                    self.device.write_termination = write_term
         except visa.Error as error:
             self.logger.critical(error.description)
             raise
@@ -51,11 +65,14 @@ class _RigolDP900:
         DEBUG = logging.DEBUG
 
     def print_info(self):
-        self.send_command("*IDN?")
-        fullreading = self.read_response()
-        readinglines = fullreading.splitlines()
-        if readinglines:
-            self.logger.info(f"PSU information: {readinglines[0]}")
+        try:
+            response = self.query_command("*IDN?")
+        except visa_errors.VisaIOError as exc:
+            self.logger.warning(f"*IDN? query failed: {exc}")
+            return
+        response = response.strip()
+        if response:
+            self.logger.info(f"PSU information: {response}")
 
     def set_voltage(self, channel=1, voltage=0):
         self.send_command(f":SOUR{channel}:VOLT {voltage}")
